@@ -108,10 +108,11 @@ class StretchCameras(Enum):
             return CameraSettings(
                 field_of_view_vertical_in_degrees=58,  # from spec
                 focal=(242.56, 242.34),  # from calibration on SE3-3044
-                width=480,  # from webteleop
-                height=270,  # from webteleop
-                crop=CameraCrop(y_min=0, y_max=270, x_min=125, x_max=395),  # from webteleop
-                sensor_resolution=(1280, 720),  # from ov9782 spec
+                width=640,  # match real Stretch D405 capture (stretch_ai d405.py)
+                height=480,  # match real Stretch D405 capture (stretch_ai d405.py)
+                # sensor_resolution == render size so K (compute_K(fovy, res)) is
+                # already correct for the rendered image -- no downstream rescaling.
+                sensor_resolution=(640, 480),
                 # sensor_pixel_size_micrometers=3.0 # from ov9782 spec
             )
 
@@ -123,9 +124,11 @@ class StretchCameras(Enum):
             return CameraSettings(
                 field_of_view_vertical_in_degrees=42,  # from spec
                 focal=(304.24, 304.07),  # from calibration on SE3-3044
-                width=424,  # from webteleop
-                height=240,  # from webteleop
-                sensor_resolution=(1920, 1080),  # from ov2740 spec
+                width=640,  # match real Stretch D435i capture (stretch_ai d435.py)
+                height=480,  # match real Stretch D435i capture (stretch_ai d435.py)
+                # sensor_resolution == render size so K (compute_K(fovy, res)) is
+                # already correct for the rendered image -- no downstream rescaling.
+                sensor_resolution=(640, 480),
                 # sensor_pixel_size_micrometers=1.4 # from ov2740 spec
             )
 
