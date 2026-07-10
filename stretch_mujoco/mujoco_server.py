@@ -453,6 +453,7 @@ class MujocoServer:
         """
         self.mjdata = data
         self.mjmodel = model
+        self._maybe_reset_state()  # benchmark cheap in-place world reset
 
         if not self.mjdata or not self.mjdata.time:
             print("WARNING: no mujoco data to report")
@@ -500,6 +501,32 @@ class MujocoServer:
                     float(xq[0]), float(xq[1]), float(xq[2]), float(xq[3]),
                 )
             self.data_proxies._cameras['object_poses'] = poses
+        except Exception:
+            pass
+
+    def _maybe_reset_state(self) -> None:
+        """Restore the spawn snapshot on a proxy reset_request (benchmark).
+
+        Captures data.qpos once on the first stepped frame (the true spawn state,
+        incl. the runtime spawn translation), then restores it + zeroes qvel/ctrl on
+        each bumped request. Cheap alternative to a full sim restart for same-scene
+        attempts.
+        """
+        try:
+            data, model = self.mjdata, self.mjmodel
+            if data is None or not getattr(data, 'time', 0):
+                return
+            if getattr(self, '_reset_snapshot_qpos', None) is None:
+                self._reset_snapshot_qpos = data.qpos.copy()
+            cams = self.data_proxies._cameras
+            req = cams.get('reset_request', 0)
+            if req <= cams.get('reset_ack', 0):
+                return
+            data.qpos[:] = self._reset_snapshot_qpos
+            data.qvel[:] = 0.0
+            data.ctrl[:] = 0.0
+            mujoco._functions.mj_forward(model, data)
+            cams['reset_ack'] = req
         except Exception:
             pass
 
