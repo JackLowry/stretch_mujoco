@@ -460,7 +460,48 @@ class MujocoServer:
 
         self.physics_fps_counter.tick(sim_time=data.time)
         self.pull_status()
+        self._publish_object_poses()  # benchmark ground-truth object poses
         self.push_command(self.data_proxies.get_command())
+
+    def _publish_object_poses(self) -> None:
+        """Publish movable-body world poses to the shared _cameras proxy (benchmark).
+
+        A movable body is any body with exactly one joint of type FREE. Poses are
+        (x, y, z, qw, qx, qy, qz) in world; throttled to ~20 Hz of sim time so the
+        cross-process DictProxy writes stay cheap.
+        """
+        try:
+            data, model = self.mjdata, self.mjmodel
+            now = float(data.time)
+            last = getattr(self, '_object_poses_last_t', -1.0)
+            if now - last < 0.05:
+                return
+            self._object_poses_last_t = now
+            bodies = getattr(self, '_object_pose_bodies', None)
+            if bodies is None:
+                bodies = []
+                for b in range(model.nbody):
+                    if model.body_jntnum[b] != 1:
+                        continue
+                    jadr = int(model.body_jntadr[b])
+                    if model.jnt_type[jadr] == mujoco.mjtJoint.mjJNT_FREE:
+                        nm = mujoco._functions.mj_id2name(
+                            model, mujoco._enums.mjtObj.mjOBJ_BODY, b
+                        )
+                        if nm:
+                            bodies.append((nm, b))
+                self._object_pose_bodies = bodies
+            poses = {}
+            for nm, b in bodies:
+                xp = data.xpos[b]
+                xq = data.xquat[b]
+                poses[nm] = (
+                    float(xp[0]), float(xp[1]), float(xp[2]),
+                    float(xq[0]), float(xq[1]), float(xq[2]), float(xq[3]),
+                )
+            self.data_proxies._cameras['object_poses'] = poses
+        except Exception:
+            pass
 
     def pull_status(self):
         """
