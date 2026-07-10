@@ -453,6 +453,7 @@ class MujocoServer:
         """
         self.mjdata = data
         self.mjmodel = model
+        self._maybe_apply_layout()  # benchmark pooled object-layout apply
         self._maybe_reset_state()  # benchmark cheap in-place world reset
 
         if not self.mjdata or not self.mjdata.time:
@@ -527,6 +528,59 @@ class MujocoServer:
             data.ctrl[:] = 0.0
             mujoco._functions.mj_forward(model, data)
             cams['reset_ack'] = req
+        except Exception:
+            pass
+
+    def _maybe_apply_layout(self) -> None:
+        """Reposition the persistent object pool on a bumped layout_request (benchmark).
+
+        Restores the captured spawn snapshot (robot -> spawn, all pool bodies ->
+        garage), then teleports the ACTIVE bodies to their scene poses + recolors
+        them. Cheap alternative to a full sim restart for a scene change.
+        """
+        try:
+            data, model = self.mjdata, self.mjmodel
+            if data is None or not getattr(data, 'time', 0):
+                return
+            if getattr(self, '_layout_snapshot_qpos', None) is None:
+                self._layout_snapshot_qpos = data.qpos.copy()
+            cams = self.data_proxies._cameras
+            req = cams.get('layout_request', None)
+            if not req:
+                return
+            seq = int(req.get('seq', 0))
+            if seq <= int(cams.get('layout_ack', 0)):
+                return
+            # 1. Restore the spawn snapshot: robot -> spawn, all pool bodies -> garage.
+            data.qpos[:] = self._layout_snapshot_qpos
+            data.qvel[:] = 0.0
+            data.ctrl[:] = 0.0
+            OBJ_BODY = mujoco._enums.mjtObj.mjOBJ_BODY
+            # 2. Overwrite the ACTIVE bodies' free-joint qpos with their scene poses.
+            for nm, pose in (req.get('poses') or {}).items():
+                bid = mujoco._functions.mj_name2id(model, OBJ_BODY, nm)
+                if bid < 0 or int(model.body_jntnum[bid]) < 1:
+                    continue
+                jadr = int(model.body_jntadr[bid])
+                if model.jnt_type[jadr] != mujoco.mjtJoint.mjJNT_FREE:
+                    continue
+                qadr = int(model.jnt_qposadr[jadr])
+                p = [float(v) for v in pose][:7]
+                if len(p) == 7:
+                    data.qpos[qadr:qadr + 7] = p
+            # 3. Recolor the active bodies' geoms (visual only; label disambiguation).
+            for nm, rgba in (req.get('colors') or {}).items():
+                bid = mujoco._functions.mj_name2id(model, OBJ_BODY, nm)
+                if bid < 0:
+                    continue
+                gadr = int(model.body_geomadr[bid])
+                gnum = int(model.body_geomnum[bid])
+                c = [float(v) for v in rgba][:4]
+                if len(c) == 4:
+                    for g in range(gadr, gadr + gnum):
+                        model.geom_rgba[g] = c
+            mujoco._functions.mj_forward(model, data)
+            cams['layout_ack'] = seq
         except Exception:
             pass
 
