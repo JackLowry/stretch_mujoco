@@ -93,6 +93,68 @@ class MujocoServerCameraManagerSync:
 
         self.mujoco_server.data_proxies.set_cameras(new_imagery)
 
+        # Benchmark overview camera (injected into the scene by the sim backend;
+        # NOT a robot camera). Rendered here so it crosses the process boundary.
+        self._render_scene_overview()
+
+    def _render_scene_overview(self):
+        """Render the optional world-fixed 'scene_overview' camera into the shared
+        cameras dict under 'scene_overview_rgb', for the benchmark's overview video.
+
+        Gated on the parent setting data_proxies._cameras['want_scene_overview'] so
+        runs that don't record the overview pay no extra render cost. Best-effort;
+        never raises. No-op when the scene defines no 'scene_overview' camera.
+        """
+        import numpy as _np
+
+        try:
+            cams = self.mujoco_server.data_proxies._cameras
+            if not cams.get('want_scene_overview'):
+                return
+        except Exception:
+            return
+        r = getattr(self, '_scene_overview_renderer', 'unset')
+        if r == 'unset':
+            r = self._make_scene_overview_renderer()
+            self._scene_overview_renderer = r
+        if r is None:
+            return
+        try:
+            with self.camera_lock:
+                r.update_scene(
+                    data=self.mujoco_server.mjdata, camera='scene_overview'
+                )
+                img = r.render()
+            cams['scene_overview_rgb'] = _np.ascontiguousarray(img)
+        except Exception:
+            pass
+
+    def _make_scene_overview_renderer(self):
+        """Create a Renderer for the 'scene_overview' camera, or None when the
+        scene has no such camera (e.g. a robocasa/.mjb scene it wasn't injected
+        into)."""
+        try:
+            import mujoco as _mj
+            import mujoco._enums as _mje
+
+            model = self.mujoco_server.mjmodel
+            model.camera('scene_overview')  # raises if the camera is absent
+            w, h = 640, 480
+            if model.vis.global_.offwidth < w:
+                model.vis.global_.offwidth = w
+            if model.vis.global_.offheight < h:
+                model.vis.global_.offheight = h
+            renderer = _mj.Renderer(model, width=w, height=h)
+            try:
+                renderer._scene_option.flags[
+                    _mje.mjtVisFlag.mjVIS_RANGEFINDER
+                ] = False
+            except Exception:
+                pass
+            return renderer
+        except Exception:
+            return None
+
     def _create_camera_renderer(self, for_camera: StretchCameras):
         settings = for_camera.initial_camera_settings
 
