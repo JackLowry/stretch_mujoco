@@ -378,10 +378,17 @@ class MujocoServer:
             mujoco._functions.mj_step(self.mjmodel, self.mjdata)
             self._ctrl_callback(self.mjmodel, self.mjdata)
 
+        import os as _os
+        try:
+            _sim_speed = float(_os.environ.get('SIM_SPEED', '1.0'))
+        except Exception:
+            _sim_speed = 1.0
         time_until_next_step = self.mjmodel.opt.timestep - (time.perf_counter() - start_time)
-        if time_until_next_step > 0:
-            # Sleep to match the timestep.
-            time.sleep(time_until_next_step)
+        # SIM_SPEED scales the real-time throttle: >1 = faster-than-real, 0 = unthrottled.
+        if _sim_speed > 0:
+            time_until_next_step = time_until_next_step / _sim_speed
+            if time_until_next_step > 0:
+                time.sleep(time_until_next_step)
 
     def _physics_loop(
         self, lock: contextlib.AbstractContextManager, termination_check: Callable[[], bool]
