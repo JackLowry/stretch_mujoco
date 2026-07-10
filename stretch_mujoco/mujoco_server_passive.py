@@ -98,10 +98,10 @@ class MujocoServerPassive(MujocoServer):
                     # Put the UI thread to sleep so that the physics thread can do work, to mitigate `viewer.lock()` taking up ticks.
                     time.sleep(time_until_next_ui_update)
                 else:
-                    click.secho(
-                        f"WARNING: Passive viewer and camera rendering is below the requested {1/self.camera_manager.camera_rate}FPS on the last render.",
-                        fg="yellow",
-                    )
+                    # Silenced intentionally:
+                    # on this hardware the passive viewer often cannot sustain the
+                    # requested camera FPS, so this per-frame warning is just noise.
+                    pass
 
             self.close()
 
