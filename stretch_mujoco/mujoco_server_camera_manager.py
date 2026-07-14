@@ -41,12 +41,28 @@ class MujocoServerCameraManagerSync:
 
         self.camera_lock = threading.Lock()
 
+        #: Lazily-built renderers for world-fixed **auxiliary cameras** (programmatic
+        #: placement; see stretch.simulation.cameras.AuxCameraSpec). Keyed by camera
+        #: name -> {"w", "h", "rgb": Renderer|None, "depth": Renderer|None}. Populated on
+        #: first render from the specs the backend publishes in
+        #: ``data_proxies._cameras['aux_camera_specs']``.
+        self._aux_renderers: dict[str, dict] = {}
+
     def close(self):
         """
         Clean up renderer resources
         """
         for renderer in self.camera_renderers.values():
             renderer.close()
+        # Auxiliary (world-fixed) camera renderers, built lazily in _render_aux_cameras.
+        for entry in self._aux_renderers.values():
+            for r in (entry.get("rgb"), entry.get("depth")):
+                if r is not None:
+                    try:
+                        r.close()
+                    except Exception:  # noqa: BLE001 - best-effort teardown
+                        pass
+        self._aux_renderers.clear()
 
     def is_ready_to_pull_camera_data(self, is_sleep_until_ready: bool = False):
         """
@@ -96,6 +112,10 @@ class MujocoServerCameraManagerSync:
         # Benchmark overview camera (injected into the scene by the sim backend;
         # NOT a robot camera). Rendered here so it crosses the process boundary.
         self._render_scene_overview()
+
+        # World-fixed auxiliary cameras (programmatic placement; NOT robot cameras).
+        # Rendered here so their RGB/depth/K cross the process boundary too.
+        self._render_aux_cameras()
 
     def _render_scene_overview(self):
         """Render the optional world-fixed 'scene_overview' camera into the shared
@@ -154,6 +174,111 @@ class MujocoServerCameraManagerSync:
             return renderer
         except Exception:
             return None
+
+    # ------------------------------------------------------------------ #
+    # World-fixed auxiliary cameras (programmatic placement)
+    # ------------------------------------------------------------------ #
+    def _render_aux_cameras(self):
+        """Render every world-fixed auxiliary camera the backend requested into the
+        shared cameras dict (``{name}_rgb`` / ``{name}_depth`` / ``{name}_K``).
+
+        The backend publishes a list of plain spec dicts under
+        ``data_proxies._cameras['aux_camera_specs']`` (see
+        ``stretch.simulation.cameras.AuxCameraSpec.to_proxy_dict``) and toggles
+        ``data_proxies._cameras['want_aux_cameras']`` so scenes that declare cameras but
+        never read them pay no render cost (mirrors ``want_scene_overview``). Best-effort:
+        a single bad camera never breaks the camera loop or the other aux cameras. No-op
+        when no specs are set or the want-flag is off.
+        """
+        try:
+            cams = self.mujoco_server.data_proxies._cameras
+            if not cams.get("want_aux_cameras"):
+                return
+            specs = cams.get("aux_camera_specs")
+        except Exception:  # noqa: BLE001 - sim mid-reset / proxy unavailable
+            return
+        if not specs:
+            return
+        for spec in specs:
+            try:
+                self._render_one_aux_camera(cams, spec)
+            except Exception:  # noqa: BLE001 - skip a bad/absent aux camera, keep going
+                continue
+
+    def _render_one_aux_camera(self, cams, spec: dict) -> None:
+        """Render a single auxiliary camera (RGB and/or depth) + publish its intrinsics."""
+        name = spec["name"]
+        w = int(spec["width"])
+        h = int(spec["height"])
+        want_rgb = bool(spec.get("want_rgb", True))
+        want_depth = bool(spec.get("want_depth", False))
+        depth_limit = spec.get("depth_limit_m")
+
+        entry = self._aux_renderers.get(name)
+        if entry is None or entry["w"] != w or entry["h"] != h:
+            if entry is not None:  # resolution changed -> rebuild
+                for r in (entry.get("rgb"), entry.get("depth")):
+                    if r is not None:
+                        try:
+                            r.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+            # Raises if the camera is absent from the model (e.g. a compiled .mjb scene
+            # it wasn't injected into) -> caught by the caller, camera skipped.
+            self.mujoco_server.mjmodel.camera(name)
+            entry = {
+                "w": w,
+                "h": h,
+                "rgb": self._make_aux_renderer(w, h, depth=False) if want_rgb else None,
+                "depth": self._make_aux_renderer(w, h, depth=True) if want_depth else None,
+            }
+            self._aux_renderers[name] = entry
+
+        if entry["rgb"] is not None:
+            with self.camera_lock:
+                entry["rgb"].update_scene(data=self.mujoco_server.mjdata, camera=name)
+                img = entry["rgb"].render()
+            cams[f"{name}_rgb"] = np.ascontiguousarray(img)
+
+        if entry["depth"] is not None:
+            with self.camera_lock:
+                entry["depth"].update_scene(data=self.mujoco_server.mjdata, camera=name)
+                depth = entry["depth"].render()
+            if depth_limit is not None and float(depth_limit) > 0:
+                depth = utils.limit_depth_distance(depth, float(depth_limit))
+            cams[f"{name}_depth"] = np.ascontiguousarray(depth, dtype=np.float32)
+
+        # Publish intrinsics for the RENDERED image size (render size == the K's
+        # principal-point/scale reference), using the camera's fovy from the compiled
+        # model so K matches exactly what was rendered -- no downstream rescaling.
+        cam = self.mujoco_server.mjmodel.camera(name)
+        fovy = float(self.mujoco_server.mjmodel.cam_fovy[cam.id]) or float(spec.get("fovy", 58.0))
+        cams[f"{name}_K"] = utils.compute_K(fovy, w, h)
+
+    def _make_aux_renderer(self, width: int, height: int, depth: bool):
+        """Create an offscreen Renderer sized to an auxiliary camera (mirrors
+        ``_create_camera_renderer``: grow the offscreen buffer, disable the rangefinder
+        overlay, macOS glfw switch, and enable depth rendering when requested)."""
+        model = self.mujoco_server.mjmodel
+        if model.vis.global_.offwidth < width:
+            model.vis.global_.offwidth = width
+        if model.vis.global_.offheight < height:
+            model.vis.global_.offheight = height
+
+        renderer = mujoco.Renderer(model, width=width, height=height)
+        renderer._scene_option.flags[mujoco._enums.mjtVisFlag.mjVIS_RANGEFINDER] = False
+
+        from stretch_mujoco.mujoco_server_passive import MujocoServerPassive
+
+        if platform.system() == "Darwin" and not isinstance(
+            self.mujoco_server, MujocoServerPassive
+        ):
+            switch_to_glfw_renderer(self.mujoco_server.mjmodel, renderer)
+
+        if depth:
+            renderer.enable_depth_rendering()
+
+        return renderer
 
     def _create_camera_renderer(self, for_camera: StretchCameras):
         settings = for_camera.initial_camera_settings
@@ -398,3 +523,8 @@ class MujocoServerCameraManagerThreaded(MujocoServerCameraManagerSync):
         new_imagery.cam_d435i_K = self.get_camera_params(StretchCameras.cam_d435i_rgb)
 
         self.mujoco_server.data_proxies.set_cameras(new_imagery)
+
+        # World-fixed auxiliary cameras (programmatic placement). Rendered on this thread
+        # (offscreen renderers aren't shared across the pool workers) so they cross the
+        # process boundary in threadpool mode too. Want-gated, best-effort.
+        self._render_aux_cameras()
