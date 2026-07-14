@@ -459,7 +459,14 @@
           <geom mesh="link_head_tilt_1" class="collision"/>
           <body name="realsense" pos="0.0406 0.0053 0.0307" euler="0 0 0">
             <camera name="d435i_camera_rgb" pos="0 0.015 0" euler="1.57 -1.57 0" />
-            <camera name="d435i_camera_depth" euler="1.57 -1.57 0"/>
+            <!-- Same pos as the rgb camera so rendered depth is already in the color
+                 optical frame (mirrors the RealSense driver's aligned_depth_to_color):
+                 consumers take the mask + K from the rgb camera, so any depth/color
+                 baseline here parallax-shifts the segmented cloud. NOTE: fovy /
+                 intrinsics / resolution are overwritten at load from
+                 cam_d435i_rgb.initial_camera_settings (set_camera_params), so pos is
+                 the only camera property the XML actually controls for depth. -->
+            <camera name="d435i_camera_depth" pos="0 0.015 0" euler="1.57 -1.57 0"/>
           </body>
           <body name="link_SE3_head_nav_cam" pos="0.04 -0.0412 -0.0246" euler="0 1.5707963 0">
             <joint name="joint_head_nav_cam" class="head_tilt" stiffness="10"/>
