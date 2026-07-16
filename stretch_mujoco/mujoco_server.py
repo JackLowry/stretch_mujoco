@@ -196,6 +196,21 @@ class MujocoServer:
         start_translation: list|None,
         start_rotation_quat: list|None
     ):
+        # Reproducibility: the benchmark harness exports BENCHMARK_SEED before spawning this
+        # subprocess (the "spawn" start method re-reads os.environ), so seed the sim's RNGs
+        # from it -- any sim-side randomness (e.g. robocasa layout/style choice) then matches
+        # across runs with the same benchmark seed. A no-op when unset (normal, non-benchmark
+        # use), so nothing changes for regular stretch_mujoco callers.
+        _seed = os.environ.get("BENCHMARK_SEED")
+        if _seed is not None:
+            try:
+                import random as _random
+
+                _s = int(_seed)
+                _random.seed(_s)
+                np.random.seed(_s % (2 ** 32))
+            except Exception:
+                pass
         server = cls(scene_xml_path, model, stop_mujoco_process_event, data_proxies,start_translation , start_rotation_quat)
         server.run(
             show_viewer_ui=show_viewer_ui,
